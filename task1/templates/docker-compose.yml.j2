@@ -1,0 +1,52 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: =doctorly-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dotnetuser
+      POSTGRES_PASSWORD: Luvru123!
+      POSTGRES_DB: doctorlydb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dotnetuser}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  dotnet-app:
+    image: mcr.microsoft.com/dotnet/samples:aspnetapp
+    container_name: doctorly-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:80
+      ConnectionStrings__DefaultConnection: "Host=postgres;Database=${POSTGRES_DB:-dotnetapp};Username=${POSTGRES_USER:-dotnetuser};Password=${POSTGRES_PASSWORD:-changeme}"
+    ports:
+      - "8080:80"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  app-network:
+    driver: bridge

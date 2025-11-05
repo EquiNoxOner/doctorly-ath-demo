@@ -1,0 +1,50 @@
+---
+- name: Deploy .NET Core Application with PostgreSQL using Docker Compose
+  hosts: all
+  become: yes
+  vars:
+    project_name: "doctorly"
+    project_dir: "/opt/doctorly"
+    
+  roles:
+    - docker-install
+    - docker-compose-setup
+    
+  tasks:
+    - name: Ensure project directory exists
+      file:
+        path: "/opt/doctorly"
+        state: directory
+        mode: '0755'
+        
+    - name: Deploy docker-compose file
+      template:
+        src: templates/docker-compose.yml.j2
+        dest: "/opt/doctorly/docker-compose.yml"
+        mode: '0644'
+      notify: restart docker stack
+      
+    - name: Deploy .env file
+      template:
+        src: templates/.env.j2
+        dest: "/opt/doctorly/.env"
+        mode: '0600'
+      notify: restart docker stack
+      
+    - name: Start Docker Compose stack
+      community.docker.docker_compose:
+        project_src: "/opt/doctorly"
+        state: present
+        pull: yes
+      register: output
+      
+    - name: Show stack status
+      debug:
+        var: output
+        
+  handlers:
+    - name: restart docker stack
+      community.docker.docker_compose:
+        project_src: "/opt/doctorly"
+        state: present
+        restarted: yes

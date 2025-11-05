@@ -1,0 +1,173 @@
+image: docker:24.0.5
+
+stages:
+  - build
+  - test
+  - security
+  - package
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  IMAGE_NAME: $CI_REGISTRY_IMAGE
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+
+services:
+  - docker:24.0.5-dind
+
+cache:
+  paths:
+    - .cache/pip
+
+build:application:
+  stage: build
+  image: python:3.11-slim
+  script:
+    - echo "Building Application..."
+    - pip install --cache-dir .cache/pip -r requirements.txt
+    - python -m py_compile app.py
+    - echo "Application built successfully"
+  artifacts:
+    paths:
+      - app.py
+      - requirements.txt
+    expire_in: 1 hour
+  tags:
+    - docker
+
+build:docker-image:
+  stage: build
+  <<: *docker_login
+  script:
+    - echo "Building Image..."
+    - docker build -t $IMAGE_NAME:$IMAGE_TAG -t $IMAGE_NAME:latest .
+    - docker images
+    - echo "Image built successfully"
+    - docker push $IMAGE_NAME:$IMAGE_TAG
+    - docker push $IMAGE_NAME:latest
+  tags:
+    - docker
+  only:
+    - main
+    - develop
+    - merge_requests
+
+test:unit:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - echo "Running unit tests..."
+    - pip install --cache-dir .cache/pip -r requirements.txt
+    - pytest -v --cov=app --cov-report=term --cov-report=html
+    - echo "Unit tests completed"
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - htmlcov/
+    expire_in: 30 days
+  tags:
+    - docker
+
+test:integration:
+  stage: test
+  <<: *docker_login
+  script:
+    - echo "Running integration tests..."
+    - docker pull $IMAGE_NAME:$IMAGE_TAG
+    - docker run -d --name test-app -p 5000:5000 $IMAGE_NAME:$IMAGE_TAG
+    - sleep 10
+    - apk add --no-cache curl
+    - curl -f http://localhost:5000/health || exit 1
+    - curl -f http://localhost:5000/ || exit 1
+    - docker logs test-app
+    - docker stop test-app
+    - docker rm test-app
+    - echo "Integration tests passed"
+  tags:
+    - docker
+  needs:
+    - build:docker-image
+  only:
+    - main
+    - develop
+
+security:container-scan:
+  stage: security
+  image: aquasec/trivy:latest
+  script:
+    - echo "Scanning Docker image for vulnerabilities..."
+    - trivy image --severity HIGH,CRITICAL --no-progress $IMAGE_NAME:$IMAGE_TAG
+  allow_failure: true
+  tags:
+    - docker
+  needs:
+    - build:docker-image
+  only:
+    - main
+    - develop
+
+security:dependency-check:
+  stage: security
+  image: python:3.11-slim
+  script:
+    - echo "Checking for vulnerable dependencies..."
+    - pip install --cache-dir .cache/pip safety
+    - safety check --json -r requirements.txt || true
+  allow_failure: true
+  tags:
+    - docker
+
+package:tag-release:
+  stage: package
+  image: alpine:latest
+  script:
+    - echo "Tagging release version..."
+    - apk add --no-cache git
+    - VERSION=$(git describe --tags --always)
+    - echo "Release version: $VERSION"
+    - echo "IMAGE_TAG=$IMAGE_TAG" >> build.env
+    - echo "VERSION=$VERSION" >> build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+  tags:
+    - docker
+  only:
+    - tags
+
+deploy:staging:
+  stage: deploy
+  image: alpine:latest
+  script:
+    - echo "Deploying to staging environment..."
+    - apk add --no-cache openssh-client
+    - echo "Docker image: $IMAGE_NAME:$IMAGE_TAG"
+    - echo "Deployment would happen here with docker-compose or k8s"
+  environment:
+    name: staging
+    url: https://staging.doctorly.com
+  tags:
+    - docker
+  needs:
+    - test:unit
+    - test:integration
+  only:
+    - develop
+  when: manual
+
+cleanup:old-images:
+  stage: .post
+  <<: *docker_login
+  script:
+    - echo "Cleaning up old Docker images..."
+    - docker image prune -af --filter "until=168h"
+  tags:
+    - docker
+  when: always
+  only:
+    - schedules

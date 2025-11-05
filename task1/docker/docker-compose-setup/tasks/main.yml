@@ -1,0 +1,22 @@
+---
+- name: Check if docker-compose is installed
+  command: docker-compose --version
+  register: compose_check
+  ignore_errors: yes
+  changed_when: false
+
+- name: Install docker-compose
+  get_url:
+    url: "https://github.com/docker/compose/releases/download/v2.23.0/docker-compose-Linux-x86_64"
+    dest: /usr/local/bin/docker-compose
+    mode: '0755'
+  when: compose_check.rc != 0
+
+- name: Verify docker-compose installation
+  command: docker-compose --version
+  register: compose_version
+  changed_when: false
+
+- name: Display docker-compose version
+  debug:
+    var: compose_version.stdout
